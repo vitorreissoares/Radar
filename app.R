@@ -16,7 +16,7 @@ source(file.path(PASTA_APP, "R/carregar.R"), encoding = "UTF-8")
 usar_pasta_dados()   # programa instalado: dados na pasta do usuário
 abrir_ultimo_projeto()   # e volta ao último projeto aberto
 
-options(shiny.maxRequestSize = 500 * 1024^2)
+options(shiny.maxRequestSize = 3 * 1024^3)   # bases em JSON podem ser grandes
 
 `%|%` <- function(a, b) if (length(a) == 0 || is.na(a[1]) || identical(a[1], "")) b else a
 
@@ -411,7 +411,7 @@ ui <- page_navbar(
           ),
           accordion_panel(
             "Importar", value = "arquivos", icon = icon("file-excel"),
-            p(class = "dica mb-2", "Um arquivo por vez: escolha o .xlsx, confira o candidato e clique em Adicionar."),
+            p(class = "dica mb-2", "Um arquivo por vez (.xlsx, .json ou .csv do Apify): escolha o arquivo, confira o candidato e clique em Adicionar."),
             uiOutput("campo_arquivo"),
             selectizeInput("candidato_novo", "Candidato deste arquivo", choices = NULL,
                            options = list(create = TRUE, placeholder = "Escolha ou digite o nome")),
@@ -786,8 +786,8 @@ server <- function(input, output, session) {
 
   output$campo_arquivo <- renderUI({
     contador_arquivo()
-    fileInput("arquivo_novo", NULL, accept = ".xlsx", multiple = FALSE,
-              buttonLabel = "Escolher .xlsx", placeholder = "Nenhum arquivo")
+    fileInput("arquivo_novo", NULL, accept = c(".xlsx", ".json", ".jsonl", ".csv"), multiple = FALSE,
+              buttonLabel = "Escolher arquivo", placeholder = ".xlsx, .json ou .csv")
   })
   output$campo_foto <- renderUI({
     contador_arquivo()
@@ -817,10 +817,11 @@ server <- function(input, output, session) {
   observeEvent(input$adicionar_arquivo, {
     arq <- arquivo_pendente()
     candidato <- str_squish(input$candidato_novo %||% "")
-    if (is.null(arq)) return(showNotification("Escolha primeiro o arquivo .xlsx.", type = "warning"))
+    if (is.null(arq)) return(showNotification("Escolha primeiro o arquivo da base (.xlsx, .json ou .csv).", type = "warning"))
     if (!nzchar(candidato)) return(showNotification("Escreva o nome do candidato.", type = "warning"))
 
-    dados <- tryCatch(ler_xlsx(arq$datapath), error = notificar_erro("Não foi possível ler o arquivo:"))
+    dados <- tryCatch(withProgress(message = "Lendo a base…", value = 0.5, ler_planilha(arq$datapath, arq$name)),
+                      error = notificar_erro("Não foi possível ler o arquivo:"))
     req(dados)
     # Postagens já categorizadas em rodadas anteriores ganham as visualizações e os
     # comentários que vêm nesta planilha
@@ -959,7 +960,7 @@ server <- function(input, output, session) {
     if (nrow(arquivos()) == 0) {
       return(card(vazio(
         "cloud-arrow-up", "Comece importando os arquivos",
-        p("Adicione um .xlsx por candidato na barra ao lado. O app junta tudo, seleciona as postagens mais ",
+        p("Adicione uma base (.xlsx, .json ou .csv) por candidato na barra ao lado. O app junta tudo, seleciona as postagens mais ",
           "curtidas, visualizadas ou comentadas de cada candidato no período e as analisa com IA: legenda, imagens e vídeos."),
         div(class = "etapas",
             div(class = "etapa", icon("file-excel"), tags$b("1"), "Adicione os arquivos"),

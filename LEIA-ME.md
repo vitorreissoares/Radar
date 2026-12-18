@@ -28,7 +28,7 @@ No painel **Projeto** (aba 1):
 
 | O que | Pasta |
 |---|---|
-| Planilhas importadas | `bases/` (cópia de cada `.xlsx`; a lista fica em `config/bases.json`) |
+| Bases importadas | `bases/` (cópia de cada `.xlsx`, `.json` ou `.csv`; a lista fica em `config/bases.json`) |
 | Imagens das postagens (e capas dos vídeos) | `midia/<Candidato>/imagens/` (`AAAA-MM-DD_SHORTCODE.jpg`; carrosséis: `…_1.jpg`, `…_2.jpg`) |
 | Vídeos | `midia/<Candidato>/videos/` (`AAAA-MM-DD_SHORTCODE.mp4`) |
 | Áudios extraídos dos vídeos | `midia/<Candidato>/audios/` (`AAAA-MM-DD_SHORTCODE.mp3`) |
@@ -77,7 +77,7 @@ A Liderança é marcada pelas suas subcategorias: uma postagem é de Liderança 
 ## 1 · Categorização
 
 1. **Projeto:** crie um projeto novo para cada pesquisa (veja acima).
-2. **Importar:** adicione um `.xlsx` por vez. Escolha o arquivo, confira ou escreva o **nome do candidato**, informe o **partido e número** (opcional) e a **foto** (opcional) e clique em **Adicionar à lista**. Repita para todos os candidatos. Os candidatos importados são os que entram no relatório, com essa foto e esse partido.
+2. **Importar:** adicione uma base por vez, em `.xlsx`, `.json` (ou `.jsonl`) ou `.csv`, como o Apify exporta. Bases grandes, que o Apify só deixa baixar em JSON, entram do mesmo jeito. Escolha o arquivo, confira ou escreva o **nome do candidato**, informe o **partido e número** (opcional) e a **foto** (opcional) e clique em **Adicionar à lista**. Repita para todos os candidatos. Os candidatos importados são os que entram no relatório, com essa foto e esse partido.
    - **Pesquisas e desempenho (opcional):** no mesmo painel, um `.csv` com intenção de voto, seguidores etc. (veja na aba 3). Sem ele, essas seções não aparecem no relatório.
 3. **Selecionar:** escolha o início e o fim da coleta, o critério e a porcentagem: os X% **mais curtidos**, **mais visualizados**, **mais comentados** ou **aleatórios** de cada candidato no período escolhido. Só os vídeos têm visualizações. Na seleção aleatória, o sorteio é sempre o mesmo para a mesma base e o mesmo período. A tabela "Prévia da seleção por candidato" mostra quantas postagens entram.
 4. **Analisar:** por padrão, as três fontes. Dá para desmarcar alguma.

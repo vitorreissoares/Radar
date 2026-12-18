@@ -21,11 +21,37 @@ library(jsonlite)
 # o candidato é identificado pela coluna "alt" de cada postagem
 CANDIDATO_PELA_ALT <- "__alt__"
 
-ler_xlsx <- function(arquivo) {
-  dados <- read_excel(arquivo) %>%
-    # Tudo como texto para os arquivos se juntarem mesmo com colunas diferentes
-    mutate(across(everything(), as.character))
+# Lê a base de um candidato: .xlsx, .json / .jsonl (bases grandes do Apify) ou .csv.
+# Todos viram a mesma tabela, com as colunas do .xlsx do Apify ("images/0",
+# "latestComments/0/text" etc.), para o resto do programa não precisar mudar.
+.cache_planilhas <- new.env(parent = emptyenv())
 
+ler_planilha <- function(arquivo, nome = arquivo) {
+  # A mesma base (mesmo arquivo, tamanho e data) é lida uma vez só: bases em JSON
+  # podem ser grandes e o app as lê ao escolher, ao adicionar e ao montar a seleção
+  info <- file.info(arquivo)
+  chave <- paste(normalizePath(arquivo, mustWork = FALSE), info$size, as.numeric(info$mtime), sep = "|")
+  if (!is.null(.cache_planilhas[[chave]])) return(.cache_planilhas[[chave]])
+  dados <- ler_planilha_arquivo(arquivo, nome)
+  if (length(ls(.cache_planilhas)) >= 6) rm(list = ls(.cache_planilhas), envir = .cache_planilhas)
+  assign(chave, dados, envir = .cache_planilhas)
+  dados
+}
+
+ler_planilha_arquivo <- function(arquivo, nome = arquivo) {
+  ext <- tolower(tools::file_ext(nome))
+  if (!nzchar(ext)) ext <- tolower(tools::file_ext(arquivo))
+  if (ext %in% c("json", "jsonl", "ndjson")) return(ler_json_instagram(arquivo, nome))
+  if (ext == "csv") return(conferir_colunas(read_csv(arquivo, col_types = cols(.default = col_character()),
+                                                     show_col_types = FALSE, progress = FALSE), nome))
+  dados <- read_excel(arquivo) %>% mutate(across(everything(), as.character))
+  conferir_colunas(dados, nome)
+}
+
+# Nome antigo, usado em vários lugares
+ler_xlsx <- function(arquivo, nome = arquivo) ler_planilha(arquivo, nome)
+
+conferir_colunas <- function(dados, arquivo) {
   obrigatorias <- c("caption", "timestamp", "likesCount", "commentsCount",
                     "shortCode", "url", "type")
   faltando <- setdiff(obrigatorias, names(dados))
@@ -35,13 +61,68 @@ ler_xlsx <- function(arquivo) {
   dados
 }
 
+# ---------------------------------------------------------
+# JSON do Apify (Instagram Scraper): uma lista de postagens, cada uma com campos
+# aninhados (images: [...], latestComments: [{text, ownerUsername, ...}], ...).
+# Cada campo vira uma coluna com o caminho separado por "/", com listas numeradas
+# a partir de 0, como no .xlsx que o Apify exporta. Aceita também JSON Lines
+# (uma postagem por linha) e {"items": [...]}.
+# ---------------------------------------------------------
+
+# Subcampos grandes que o Radar não usa (ficam de fora para poupar memória)
+JSON_IGNORAR <- c("childPosts", "replies", "taggedUsers", "coauthorProducers", "musicInfo", "latestComments/[0-9]+/owner")
+
+achatar_json <- function(x, prefixo = "") {
+  if (nzchar(prefixo) && any(str_detect(prefixo, paste0("(^|/)(", paste(JSON_IGNORAR, collapse = "|"), ")$")))) return(NULL)
+  if (is.null(x) || length(x) == 0) return(NULL)
+  if (is.list(x)) {
+    nomes <- names(x)
+    if (is.null(nomes)) nomes <- as.character(seq_along(x) - 1L)   # listas: 0, 1, 2...
+    sub <- map2(x, nomes, \(v, n) achatar_json(v, if (nzchar(prefixo)) paste0(prefixo, "/", n) else n))
+    return(unlist(unname(sub), recursive = FALSE) %||% NULL)
+  }
+  if (length(x) > 1) return(achatar_json(as.list(x), prefixo))
+  valor <- if (is.logical(x)) tolower(as.character(x)) else
+    if (is.numeric(x)) format(x, scientific = FALSE, trim = TRUE, digits = 15) else as.character(x)
+  set_names(list(valor), prefixo)
+}
+
+ler_json_instagram <- function(arquivo, nome = arquivo) {
+  # Primeiro caractere que não é espaço nem marca BOM: "[" = lista de postagens
+  bytes <- readBin(arquivo, "raw", 256)
+  bytes <- bytes[!bytes %in% as.raw(c(0x20, 0x09, 0x0a, 0x0d, 0xef, 0xbb, 0xbf))]
+  primeiro <- if (length(bytes)) rawToChar(bytes[1]) else ""
+  postagens <- if (identical(primeiro, "[")) {
+    fromJSON(arquivo, simplifyVector = FALSE, bigint_as_char = TRUE)
+  } else {
+    # Um objeto só ({"items": [...]}) ou JSON Lines (um objeto por linha)
+    linhas <- readLines(arquivo, warn = FALSE, encoding = "UTF-8")
+    linhas <- linhas[nzchar(trimws(linhas))]
+    um <- tryCatch(fromJSON(paste(linhas, collapse = "\n"), simplifyVector = FALSE, bigint_as_char = TRUE), error = function(e) NULL)
+    if (!is.null(um) && !is.null(names(um))) {
+      lista <- um$items %||% um$data %||% um$posts
+      if (is.null(lista)) list(um) else lista
+    } else {
+      map(linhas, \(l) fromJSON(l, simplifyVector = FALSE, bigint_as_char = TRUE))
+    }
+  }
+  postagens <- keep(postagens, \(p) is.list(p) && !is.null(names(p)))
+  if (length(postagens) == 0) stop(basename(nome), ": nenhuma postagem encontrada no JSON.")
+  planas <- map(postagens, achatar_json)
+  rm(postagens)
+  colunas <- unique(unlist(map(planas, names)))
+  dados <- map(set_names(colunas), \(col) map_chr(planas, \(p) { v <- p[[col]]; if (is.null(v)) NA_character_ else v })) %>%
+    as_tibble()
+  conferir_colunas(dados, nome)
+}
+
 # Junta os arquivos; `candidatos` diz de quem é cada arquivo (mesma ordem de `arquivos`)
 ler_base <- function(arquivos, candidatos) {
 
   stopifnot(length(arquivos) == length(candidatos))
 
   map2(arquivos, candidatos, \(arquivo, candidato) {
-    dados <- ler_xlsx(arquivo)
+    dados <- ler_planilha(arquivo)
     if (identical(candidato, CANDIDATO_PELA_ALT)) {
       dados$candidato <- identificar_candidato(dados$alt %||% rep(NA_character_, nrow(dados)))
     } else {
@@ -107,7 +188,7 @@ sugerir_candidato <- function(arquivo, nome_arquivo = basename(arquivo)) {
   pelo_arquivo <- chaves$nome[str_detect(nome_arq, fixed(chaves$chave))]
   if (length(unique(pelo_arquivo)) == 1) return(pelo_arquivo[1])
 
-  alt <- tryCatch(read_excel(arquivo, n_max = 200)$alt, error = function(e) NULL)
+  alt <- tryCatch(head(ler_planilha(arquivo, nome_arquivo)$alt, 200), error = function(e) NULL)
   if (length(alt) > 0) {
     encontrados <- identificar_candidato(alt) %>% discard(is.na)
     if (length(encontrados) > 0) {

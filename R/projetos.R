@@ -105,7 +105,7 @@ pasta_candidato <- function(nome) {
 }
 
 # ---------------------------------------------------------
-# Bases importadas (.xlsx) ficam guardadas no projeto, em bases/,
+# Bases importadas (.xlsx, .json ou .csv) ficam guardadas no projeto, em bases/,
 # para a pesquisa poder ser reaberta depois
 # ---------------------------------------------------------
 ARQUIVO_BASES <- "config/bases.json"
@@ -131,7 +131,9 @@ salvar_lista_bases <- function(d) {
 # Copia a planilha para bases/ e acrescenta à lista
 guardar_base <- function(caminho, nome, candidato, postagens) {
   dir.create("bases", showWarnings = FALSE)
-  destino <- file.path("bases", paste0(format(Sys.time(), "%Y%m%d-%H%M%S"), "_", pasta_candidato(candidato), ".xlsx"))
+  ext <- tolower(tools::file_ext(nome))
+  if (!ext %in% c("xlsx", "json", "jsonl", "ndjson", "csv")) ext <- "xlsx"
+  destino <- file.path("bases", paste0(format(Sys.time(), "%Y%m%d-%H%M%S"), "_", pasta_candidato(candidato), ".", ext))
   file.copy(caminho, destino, overwrite = TRUE)
   d <- bind_rows(ler_bases(), tibble(nome = nome, caminho = normalizePath(destino), candidato = candidato,
                                      postagens = as.integer(postagens)))
