@@ -135,7 +135,7 @@ ler_base <- function(arquivos, candidatos) {
     distinct(shortCode, .keep_all = TRUE) %>%
     # Links das imagens (carrossel) num só campo, na ordem images/0, images/1, ...
     juntar_urls_imagens() %>%
-    mutate(data = as.Date(ymd_hms(timestamp, quiet = TRUE))) %>%
+    mutate(data = ler_data_postagem(.)) %>%
     rename(
       likes = likesCount,
       comentarios = commentsCount,
@@ -146,6 +146,48 @@ ler_base <- function(arquivos, candidatos) {
     mutate(visualizacoes = coalesce(coluna_numerica(., "videoPlayCount"), coluna_numerica(., "videoViewCount"))) %>%
     mutate(across(c(likes, comentarios), as.numeric)) %>%
     registrar_postagens()
+}
+
+# Data da postagem. O Apify costuma mandar "2026-10-01T12:00:00.000Z", mas outros
+# coletores trazem só a data, o formato brasileiro ou segundos desde 1970.
+ler_data_postagem <- function(d) {
+  bruto <- coalesce(!!!map(intersect(c("timestamp", "takenAt", "taken_at_timestamp", "taken_at", "date", "data"), names(d)),
+                           \(col) na_if(as.character(d[[col]]), "")), NA_character_)
+  converter_data(bruto)
+}
+
+converter_data <- function(x) {
+  x <- str_trim(as.character(x))
+  data <- as.Date(suppressWarnings(parse_date_time(x, orders = c("Ymd HMS", "Ymd HM", "Ymd", "dmY HMS", "dmY HM", "dmY"),
+                                                   quiet = TRUE, tz = "UTC")))
+  # Números: segundos (ou milissegundos) desde 1970
+  num <- suppressWarnings(as.numeric(x))
+  epoca <- !is.na(num) & is.na(data) & num > 1e8
+  if (any(epoca)) {
+    seg <- ifelse(num[epoca] > 1e11, num[epoca] / 1000, num[epoca])
+    data[epoca] <- as.Date(as.POSIXct(seg, origin = "1970-01-01", tz = "UTC"))
+  }
+  data
+}
+
+# Resumo de cada base da lista: quantas postagens entram de fato na pesquisa e por
+# que alguma ficou de fora (sem data reconhecida, sem candidato, repetida em outra base)
+diagnostico_bases <- function(arquivos, candidatos) {
+  vistos <- character()
+  map2_dfr(arquivos, candidatos, \(arquivo, candidato) {
+    d <- tryCatch(ler_planilha(arquivo), error = function(e) NULL)
+    if (is.null(d)) return(tibble(postagens = NA_integer_, validas = 0L, sem_data = 0L, sem_candidato = 0L, repetidas = 0L,
+                                  primeira = as.Date(NA), ultima = as.Date(NA), erro = TRUE))
+    datas <- ler_data_postagem(d)
+    cand <- if (identical(candidato, CANDIDATO_PELA_ALT)) identificar_candidato(d$alt %||% rep(NA_character_, nrow(d))) else rep(candidato, nrow(d))
+    repetida <- d$shortCode %in% vistos | duplicated(d$shortCode)
+    vistos <<- c(vistos, d$shortCode)
+    ok <- !is.na(datas) & !is.na(cand) & !repetida
+    tibble(postagens = nrow(d), validas = sum(ok), sem_data = sum(is.na(datas)), sem_candidato = sum(is.na(cand)),
+           repetidas = sum(repetida & !duplicated(d$shortCode)),
+           primeira = if (any(ok)) min(datas[ok]) else as.Date(NA), ultima = if (any(ok)) max(datas[ok]) else as.Date(NA),
+           erro = FALSE)
+  })
 }
 
 coluna_numerica <- function(d, nome) {

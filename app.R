@@ -876,6 +876,23 @@ server <- function(input, output, session) {
     arquivo_pendente(NULL)
     foto_pendente(NULL)
     limpar_campos_arquivo()
+    # Avisa na hora se parte da base ficou de fora
+    dg <- tryCatch(diagnostico_bases(arquivos()$caminho, arquivos()$candidato), error = function(e) NULL)
+    if (!is.null(dg) && nrow(dg)) {
+      ult <- dg[nrow(dg), ]
+      if (!isTRUE(ult$erro) && ult$validas < ult$postagens) {
+        showModal(modalDialog(
+          title = tagList(icon("triangle-exclamation"), " Parte da base ficou de fora"),
+          p(sprintf("Das %d postagens de %s, %d entram na pesquisa.", ult$postagens, candidato, ult$validas)),
+          tags$ul(
+            if (ult$sem_data > 0) tags$li(sprintf("%d sem data reconhecida na coluna timestamp.", ult$sem_data)),
+            if (ult$sem_candidato > 0) tags$li(sprintf(paste0("%d sem candidato: a opção \"Vários candidatos (pela coluna alt)\" não ",
+                                                              "achou o nome. Remova a base e adicione de novo escolhendo o nome do candidato."), ult$sem_candidato)),
+            if (ult$repetidas > 0) tags$li(sprintf(paste0("%d já estavam em outra base da lista (mesmo código de postagem). ",
+                                                          "Confira se não é o mesmo arquivo de outro candidato."), ult$repetidas))),
+          easyClose = TRUE, footer = modalButton("Entendi")))
+      }
+    }
     updateSelectizeInput(session, "candidato_novo", choices = opcoes_candidatos(), selected = "",
                          options = list(create = TRUE, placeholder = "Escolha ou digite o nome"))
     updateTextInput(session, "partido_novo", value = "")
@@ -884,9 +901,31 @@ server <- function(input, output, session) {
                              nrow(dados)), type = "message")
   })
 
+  # Quantas postagens de cada base entram de fato (e por que alguma ficou de fora)
+  diag_bases <- reactive({
+    a <- arquivos()
+    if (nrow(a) == 0) return(NULL)
+    tryCatch(diagnostico_bases(a$caminho, a$candidato), error = function(e) NULL)
+  })
+
+  texto_diagnostico <- function(dg) {
+    if (is.null(dg) || isTRUE(dg$erro)) return(NULL)
+    problemas <- c(
+      if (dg$sem_data > 0) sprintf("%d sem data reconhecida", dg$sem_data),
+      if (dg$sem_candidato > 0) sprintf("%d sem candidato identificado", dg$sem_candidato),
+      if (dg$repetidas > 0) sprintf("%d já estavam em outra base da lista", dg$repetidas))
+    tagList(
+      div(class = "nome-arquivo", sprintf("%d na pesquisa%s", dg$validas,
+                                          if (!is.na(dg$primeira)) sprintf(" · %s a %s", format(dg$primeira, "%d/%m/%Y"),
+                                                                           format(dg$ultima, "%d/%m/%Y")) else "")),
+      if (length(problemas)) div(class = "nome-arquivo text-danger", icon("triangle-exclamation"), " Ficaram de fora: ",
+                                 paste(problemas, collapse = "; "), "."))
+  }
+
   output$lista_arquivos <- renderUI({
     a <- arquivos()
     if (nrow(a) == 0) return(p(class = "dica", "Nenhum arquivo adicionado ainda."))
+    dg <- diag_bases()
     tagList(
       div(class = "titulo-lateral", sprintf("%d arquivo(s) na lista", nrow(a))),
       tags$ul(class = "lista-arquivos",
@@ -894,7 +933,8 @@ server <- function(input, output, session) {
           tags$li(
             foto_mini(a$candidato[i]),
             div(class = "flex-grow-1", tags$b(if (a$candidato[i] == CANDIDATO_PELA_ALT) "Vários candidatos" else a$candidato[i]),
-                div(class = "nome-arquivo", sprintf("%s · %d postagens", a$nome[i], a$postagens[i]))),
+                div(class = "nome-arquivo", sprintf("%s · %d postagens", a$nome[i], a$postagens[i])),
+                if (!is.null(dg) && nrow(dg) >= i) texto_diagnostico(dg[i, ])),
             tags$span(class = "remover", title = "Remover da lista", icon("xmark"),
                       onclick = sprintf("Shiny.setInputValue('remover_arquivo', %d, {priority: 'event'})", i))
           )
