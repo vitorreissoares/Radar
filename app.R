@@ -16,7 +16,7 @@ source(file.path(PASTA_APP, "R/carregar.R"), encoding = "UTF-8")
 usar_pasta_dados()   # programa instalado: dados na pasta do usuário
 abrir_ultimo_projeto()   # e volta ao último projeto aberto
 
-options(shiny.maxRequestSize = 3 * 1024^3)   # bases em JSON podem ser grandes
+options(shiny.maxRequestSize = 2000 * 1024^2)   # bases em JSON podem ser grandes (até ~2 GB)
 
 `%|%` <- function(a, b) if (length(a) == 0 || is.na(a[1]) || identical(a[1], "")) b else a
 
@@ -47,6 +47,20 @@ estilos <- tags$head(
         Shiny.setInputValue(campo, pasta, { priority: 'event' });
       });
     }
+    // Limpa os campos de arquivo depois de adicionar uma base
+    Shiny.addCustomMessageHandler('limpar_arquivos', function(msg) {
+      msg.ids.forEach(function(id) {
+        var el = document.getElementById(id);
+        if (!el) return;
+        el.value = '';
+        var grupo = el.closest('.form-group');
+        if (!grupo) return;
+        var texto = grupo.querySelector('input[type=text]');
+        if (texto) texto.value = '';
+        var barra = grupo.querySelector('.progress');
+        if (barra) barra.style.visibility = 'hidden';
+      });
+    });
     Shiny.addCustomMessageHandler('instagram', function(msg) {
       setTimeout(function() { if (window.instgrm) window.instgrm.Embeds.process(); }, 300);
     });
@@ -425,11 +439,14 @@ ui <- page_navbar(
           accordion_panel(
             "Importar", value = "arquivos", icon = icon("file-excel"),
             p(class = "dica mb-2", "Um arquivo por vez (.xlsx, .json ou .csv do Apify): escolha o arquivo, confira o candidato e clique em Adicionar."),
-            uiOutput("campo_arquivo"),
+            # Campos fixos na tela (não dependem do servidor para aparecer)
+            fileInput("arquivo_novo", NULL, accept = c(".xlsx", ".json", ".jsonl", ".csv"), multiple = FALSE,
+                      buttonLabel = "Escolher arquivo", placeholder = ".xlsx, .json ou .csv"),
             selectizeInput("candidato_novo", "Candidato deste arquivo", choices = NULL,
                            options = list(create = TRUE, placeholder = "Escolha ou digite o nome")),
             textInput("partido_novo", "Partido e número (opcional)", placeholder = "Ex.: PT · 13"),
-            uiOutput("campo_foto"),
+            fileInput("foto_nova", "Foto do candidato (opcional)", accept = c(".jpg", ".jpeg", ".png", ".webp"),
+                      buttonLabel = "Escolher", placeholder = "Usada no relatório"),
             actionButton("adicionar_arquivo", "Adicionar à lista", icon = icon("plus"),
                          class = "btn-outline-primary btn-sm w-100 mb-3"),
             uiOutput("lista_arquivos"),
@@ -798,18 +815,11 @@ server <- function(input, output, session) {
   # Bases do projeto (as planilhas importadas ficam guardadas em bases/)
   arquivos <- reactiveVal(ler_bases())
   arquivo_pendente <- reactiveVal(NULL)
-  contador_arquivo <- reactiveVal(0)   # recria o campo de arquivo vazio após cada adição
 
-  output$campo_arquivo <- renderUI({
-    contador_arquivo()
-    fileInput("arquivo_novo", NULL, accept = c(".xlsx", ".json", ".jsonl", ".csv"), multiple = FALSE,
-              buttonLabel = "Escolher arquivo", placeholder = ".xlsx, .json ou .csv")
-  })
-  output$campo_foto <- renderUI({
-    contador_arquivo()
-    fileInput("foto_nova", "Foto do candidato (opcional)", accept = c(".jpg", ".jpeg", ".png", ".webp"),
-              buttonLabel = "Escolher", placeholder = "Usada no relatório")
-  })
+  # Depois de adicionar, os campos de arquivo e foto voltam a ficar vazios
+  foto_pendente <- reactiveVal(NULL)
+  observeEvent(input$foto_nova, foto_pendente(input$foto_nova))
+  limpar_campos_arquivo <- function() session$sendCustomMessage("limpar_arquivos", list(ids = c("arquivo_novo", "foto_nova")))
 
   opcoes_candidatos <- function() {
     nomes <- ler_candidatos_info()$nome
@@ -858,13 +868,14 @@ server <- function(input, output, session) {
     }, error = notificar_erro("Não foi possível atualizar as postagens já categorizadas:"))
     # Candidato do relatório: nome, partido e número, foto
     if (candidato != CANDIDATO_PELA_ALT) {
-      foto <- input$foto_nova
+      foto <- foto_pendente()
       tryCatch(salvar_candidato(candidato, str_squish(input$partido_novo %||% ""), foto$datapath, foto$name),
                error = notificar_erro("Não foi possível guardar a foto do candidato:"))
     }
     arquivos(guardar_base(arq$datapath, arq$name, candidato, nrow(dados)))
     arquivo_pendente(NULL)
-    contador_arquivo(contador_arquivo() + 1)
+    foto_pendente(NULL)
+    limpar_campos_arquivo()
     updateSelectizeInput(session, "candidato_novo", choices = opcoes_candidatos(), selected = "",
                          options = list(create = TRUE, placeholder = "Escolha ou digite o nome"))
     updateTextInput(session, "partido_novo", value = "")

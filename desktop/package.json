@@ -1,7 +1,7 @@
 {
   "name": "radar",
   "productName": "Radar",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "description": "Monitoramento de postagens no Instagram: categorização com IA, validação humana e relatório",
   "main": "main.js",
   "license": "UNLICENSED",
