@@ -27,6 +27,9 @@ criar_pastas_midia()
 carregar_chave()
 carregar_chave_apify()
 
+indicador_ocupado <- div(class = "indicador-ocupado", role = "status", span(class = "giro"),
+                         "Processando… pode levar alguns minutos")
+
 estilos <- tags$head(
   tags$script(src = "https://www.instagram.com/embed.js", async = NA),
   tags$script(HTML("
@@ -149,6 +152,16 @@ estilos <- tags$head(
     .sidebar .irs--shiny .irs-bar { background: var(--bs-primary); border-color: var(--bs-primary); }
     .dica { font-size: .75rem; color: var(--suave); line-height: 1.45; }
     .titulo-lateral { font-size: .68rem; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: var(--suave); margin: .2rem 0 .5rem; }
+    /* Aviso discreto enquanto o R está trabalhando (bases grandes, downloads...) */
+    .indicador-ocupado { position: fixed; top: 10px; right: 16px; z-index: 2000; display: flex; align-items: center; gap: 8px;
+                         background: #111827; color: #fff; font-size: .8rem; padding: 6px 12px; border-radius: 999px;
+                         box-shadow: 0 4px 14px rgba(0,0,0,.18); opacity: 0; visibility: hidden; transition: opacity .2s; }
+    html.shiny-busy .indicador-ocupado { opacity: .92; visibility: visible; transition: opacity .2s .6s, visibility 0s .6s; }
+    .indicador-ocupado .giro { width: 12px; height: 12px; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff;
+                               border-radius: 50%; animation: girar .8s linear infinite; }
+    @keyframes girar { to { transform: rotate(360deg); } }
+    .giro-azul { display: inline-block; width: 10px; height: 10px; border: 2px solid rgba(67,97,238,.3); border-top-color: #4361ee;
+                 border-radius: 50%; animation: girar .8s linear infinite; vertical-align: -1px; }
     .acao-final { position: sticky; bottom: 0; background: #fff; padding: .7rem 0 .3rem; z-index: 5;
                   box-shadow: 0 -10px 12px -10px rgba(16, 24, 40, .08); }
     .status-linha { display: flex; align-items: center; gap: 6px; font-size: .78rem; }
@@ -387,7 +400,7 @@ ui <- page_navbar(
     base_font = font_collection(font_google("Inter", local = FALSE), "system-ui", "-apple-system", "Segoe UI", "sans-serif"),
     "border-radius" = "0.6rem"
   ),
-  header = estilos,
+  header = tagList(estilos, indicador_ocupado),
 
   # =======================================================
   # 1 · CATEGORIZAÇÃO
@@ -400,7 +413,7 @@ ui <- page_navbar(
         width = 330,
         uiOutput("status_chave"),
         accordion(
-          id = "acc_cat", multiple = TRUE, open = c("projeto", "arquivos"),
+          id = "acc_cat", multiple = TRUE, open = c("projeto", "arquivos", "acoes"),
           accordion_panel(
             "Projeto", value = "projeto", icon = icon("folder-open"),
             uiOutput("painel_projeto")
@@ -456,13 +469,16 @@ ui <- page_navbar(
             textInput("modelo", "Legenda e transcrição", MODELO_PADRAO),
             textInput("modelo_imagem", "Imagens (precisa aceitar imagens)", MODELO_PADRAO),
             textInput("modelo_transcricao", "Transcrição de áudio (precisa aceitar áudio)", MODELO_TRANSCRICAO)
-          )
-        ),
-        div(class = "acao-final",
+          ),
+          accordion_panel(
+            "Baixar e categorizar", value = "acoes", icon = icon("play"),
             uiOutput("status_midia"),
+            uiOutput("progresso_midia"),
             actionButton("baixar_midia", "Baixar imagens, vídeos e áudios", class = "btn-outline-primary w-100 mb-2",
                          icon = icon("download")),
-            actionButton("rodar", "Categorizar postagens", class = "btn-primary w-100", icon = icon("play")))
+            actionButton("rodar", "Categorizar postagens", class = "btn-primary w-100", icon = icon("play"))
+          )
+        )
       ),
 
       uiOutput("resumo"),
@@ -809,8 +825,11 @@ server <- function(input, output, session) {
   observeEvent(input$arquivo_novo, {
     arq <- input$arquivo_novo
     arquivo_pendente(arq)
+    sugestao <- withProgress(
+      message = "Lendo a base…", detail = "bases grandes (.json) podem levar alguns minutos", value = 0.3,
+      tryCatch(sugerir_candidato(arq$datapath, arq$name), error = function(e) ""))
     updateSelectizeInput(session, "candidato_novo", choices = opcoes_candidatos(),
-                         selected = sugerir_candidato(arq$datapath, arq$name),
+                         selected = sugestao,
                          options = list(create = TRUE, placeholder = "Escolha ou digite o nome"))
   })
 
@@ -820,7 +839,8 @@ server <- function(input, output, session) {
     if (is.null(arq)) return(showNotification("Escolha primeiro o arquivo da base (.xlsx, .json ou .csv).", type = "warning"))
     if (!nzchar(candidato)) return(showNotification("Escreva o nome do candidato.", type = "warning"))
 
-    dados <- tryCatch(withProgress(message = "Lendo a base…", value = 0.5, ler_planilha(arq$datapath, arq$name)),
+    dados <- tryCatch(withProgress(message = "Lendo a base…", detail = "bases grandes (.json) podem levar alguns minutos",
+                                   value = 0.5, ler_planilha(arq$datapath, arq$name)),
                       error = notificar_erro("Não foi possível ler o arquivo:"))
     req(dados)
     # Postagens já categorizadas em rodadas anteriores ganham as visualizações e os
@@ -883,11 +903,27 @@ server <- function(input, output, session) {
   })
 
   # Período = da data mais antiga à mais recente dos arquivos da lista
+  # Período e seleção: ficam salvos no projeto. Ao abrir, volta o que estava escolhido
+  # (ou, na primeira vez, todo o período das bases); ao adicionar uma base, o período
+  # passa a cobrir todas as bases.
+  selecao_restaurada <- reactiveVal(FALSE)
   observeEvent(arquivos(), {
     b <- base()
     req(b, nrow(b) > 0)
-    updateDateRangeInput(session, "periodo", start = min(b$data, na.rm = TRUE),
-                         end = max(b$data, na.rm = TRUE))
+    salva <- ler_selecao()
+    if (!selecao_restaurada() && !is.null(salva$inicio)) {
+      updateDateRangeInput(session, "periodo", start = as.Date(salva$inicio), end = as.Date(salva$fim))
+      if (!is.null(salva$criterio)) updateRadioButtons(session, "criterio", selected = salva$criterio)
+      if (!is.null(salva$proporcao)) updateSliderInput(session, "proporcao", value = salva$proporcao)
+    } else {
+      updateDateRangeInput(session, "periodo", start = min(b$data, na.rm = TRUE), end = max(b$data, na.rm = TRUE))
+    }
+    selecao_restaurada(TRUE)
+  })
+  observeEvent(list(input$periodo, input$criterio, input$proporcao), {
+    req(selecao_restaurada(), input$periodo[1], input$periodo[2])
+    salvar_selecao(list(inicio = as.character(input$periodo[1]), fim = as.character(input$periodo[2]),
+                        criterio = input$criterio, proporcao = input$proporcao))
   }, ignoreInit = TRUE)
 
   previa <- reactive({
@@ -1036,35 +1072,177 @@ server <- function(input, output, session) {
   ultima_rodada <- reactiveVal(NULL)
   versao_midia <- reactiveVal(0)
 
-  # Baixar imagens, vídeos e áudios (sem IA, sem custo)
+  # ---- Baixar imagens, vídeos e áudios (sem IA, sem custo) ----
+  # O download roda num processo R separado (R/download_midia.R): o app continua
+  # respondendo, e dá para pausar, continuar ou parar. Só entra o que ainda falta.
+  processo_dl <- reactiveVal(NULL)
+  estado_dl <- reactiveVal(ler_estado_download())
+  ultimo_status_dl <- reactiveVal(NULL)
+  fila_validas <- reactiveVal(NULL)
+
+  # Ao abrir: um download que ficou "rodando" (o programa foi fechado no meio) vira "pausado"
+  local({
+    e <- ler_estado_download()
+    if (!is.null(e) && identical(e$status, "rodando")) { e$status <- "pausado"; gravar_estado_download(e); estado_dl(e) }
+  })
+
+  formatar_hora <- function(x) format(x, "%d/%m/%Y às %H:%M", tz = Sys.timezone())
+
   observeEvent(input$baixar_midia, {
     dados <- req(previa())
-    if (nrow(dados) == 0) {
-      showNotification("Nenhuma postagem no período escolhido.", type = "warning")
+    if (nrow(dados) == 0) return(showNotification("Nenhuma postagem no período escolhido.", type = "warning"))
+    if (identical(estado_dl()$status, "rodando")) return(showNotification("O download já está em andamento.", type = "message"))
+    fila <- falta_midia(dados)
+    if (nrow(fila) == 0) {
+      return(showNotification("A mídia de todas as postagens selecionadas já foi baixada.", type = "message"))
+    }
+    expira <- expiracao_midia(fila)
+    vencidas <- !is.na(expira) & expira < Sys.time()
+    if (all(vencidas)) {
+      showModal(modalDialog(
+        title = tagList(icon("clock"), " Os links desta base expiraram"),
+        p("Não dá para baixar a mídia: os links das imagens e vídeos expiraram em ", strong(formatar_hora(max(expira))), "."),
+        p("O Instagram só libera a mídia por cerca de 24 horas depois da coleta no Apify. Colete a base de novo no Apify, ",
+          "importe o arquivo novo (pode remover o antigo da lista) e clique em baixar logo em seguida."),
+        p(class = "text-muted small", "As postagens já baixadas continuam guardadas e não são baixadas de novo."),
+        easyClose = TRUE, footer = modalButton("Entendi")
+      ))
       return()
     }
-    res <- tryCatch(
-      withProgress(message = "Baixando mídia", value = 0, {
-        baixar_midia_base(dados, progresso = \(i, n, msg) setProgress(i / n, detail = sprintf("Postagem %d de %d — %s", i, n, msg)))
-      }),
-      error = notificar_erro("O download parou (o que já foi baixado fica salvo; clique de novo para continuar):")
-    )
-    req(res)
-    versao_midia(versao_midia() + 1)
-    showNotification(sprintf("Mídia baixada: %d imagens, %d vídeos e %d áudios de %d postagens%s.",
-                             sum(res$imagens), sum(res$video), sum(res$audio), nrow(res),
-                             if (sum(res$erros)) sprintf(" (%d falhas; tente de novo)", sum(res$erros)) else ""),
-                     type = if (sum(res$erros)) "warning" else "message", duration = 10)
+    if (any(vencidas)) {
+      fila_validas(fila[!vencidas, ])
+      showModal(modalDialog(
+        title = tagList(icon("clock"), " Parte dos links expirou"),
+        p(strong(sum(vencidas)), " de ", nrow(fila), " postagens têm links expirados (o Instagram libera a mídia por ",
+          "cerca de 24 horas depois da coleta no Apify). Para elas, colete a base de novo."),
+        p("As outras ", strong(sum(!vencidas)), " ainda podem ser baixadas",
+          if (any(!is.na(expira[!vencidas]))) tagList(" até ", strong(formatar_hora(min(expira[!vencidas], na.rm = TRUE)))), "."),
+        footer = tagList(modalButton("Cancelar"),
+                         actionButton("baixar_validas", sprintf("Baixar as %d válidas", sum(!vencidas)), class = "btn-primary"))
+      ))
+      return()
+    }
+    comecar_download(fila)
+  })
+  observeEvent(input$baixar_validas, { removeModal(); comecar_download(req(fila_validas())) })
+
+  comecar_download <- function(fila = NULL, inicio = 1L) {
+    p <- tryCatch(iniciar_download_bg(fila, inicio), error = notificar_erro("Não foi possível iniciar o download:"))
+    req(p)
+    processo_dl(p)
+    ultimo_status_dl("rodando")
+    estado_dl(ler_estado_download())
+  }
+
+  # Acompanha o andamento (lê o arquivo de estado a cada segundo enquanto roda)
+  observe({
+    req(identical(estado_dl()$status, "rodando"))
+    invalidateLater(1000, session)
+    e <- ler_estado_download()
+    p <- processo_dl()
+    # O processo terminou sem registrar o fim (erro inesperado): fica pausado
+    if (identical(e$status, "rodando") && !is.null(p) && !p$is_alive()) {
+      e$status <- "pausado"; gravar_estado_download(e)
+      showNotification(paste("O download parou inesperadamente. Clique em Continuar.",
+                             "Detalhes em saidas/download/registro.txt."), type = "warning", duration = 10)
+    }
+    estado_dl(e)
+    if (!identical(e$status, isolate(ultimo_status_dl()))) {
+      ultimo_status_dl(e$status)
+      versao_midia(isolate(versao_midia()) + 1)
+      avisar_fim_download(e)
+    }
+  })
+
+  avisar_fim_download <- function(e) {
+    resumo <- sprintf("%d imagens, %d vídeos e %d áudios", e$imagens, e$videos, e$audios)
+    if (identical(e$status, "terminado")) {
+      showNotification(sprintf("Download concluído: %s%s.", resumo,
+                               if (e$erros > 0) sprintf(" (%d arquivos falharam; clique em baixar de novo para tentar só o que falta)", e$erros) else ""),
+                       type = if (e$erros > 0) "warning" else "message", duration = 12)
+    } else if (identical(e$status, "expirado")) {
+      showModal(modalDialog(
+        title = tagList(icon("clock"), " Os links pararam de funcionar"),
+        p("O Instagram recusou as últimas postagens (acesso negado). Os links desta base provavelmente expiraram: ",
+          "eles valem cerca de 24 horas depois da coleta no Apify."),
+        p("O que já foi baixado está salvo (", resumo, "). Colete a base de novo no Apify, importe-a e clique em baixar: ",
+          "só o que falta será baixado."),
+        easyClose = TRUE, footer = modalButton("Entendi")))
+    } else if (identical(e$status, "pausado")) {
+      showNotification(sprintf("Download pausado na postagem %d de %d. O que já foi baixado está salvo.", e$pos, e$total),
+                       type = "message")
+    } else if (identical(e$status, "parado")) {
+      showNotification("Download interrompido. O que já foi baixado está salvo; clicando em baixar de novo, só o que falta é baixado.",
+                       type = "message", duration = 8)
+    }
+  }
+
+  observeEvent(input$pausar_midia, {
+    pedir_pausa_download()
+    showNotification("Pausando… o download para assim que terminar a postagem atual.", type = "message", duration = 4)
+  })
+  observeEvent(input$continuar_midia, {
+    e <- ler_estado_download(); req(e)
+    comecar_download(NULL, inicio = as.integer(e$pos) + 1L)
+  })
+  observeEvent(input$parar_midia, {
+    e <- ler_estado_download()
+    if (identical(e$status, "rodando")) {
+      pedir_parada_download()
+      showNotification("Parando… o download para assim que terminar a postagem atual.", type = "message", duration = 4)
+    } else {
+      e$status <- "parado"; gravar_estado_download(e); estado_dl(e); ultimo_status_dl("parado")
+    }
+  })
+  session$onSessionEnded(function() {
+    p <- isolate(processo_dl())
+    if (!is.null(p) && p$is_alive()) pedir_pausa_download()
+  })
+
+  output$progresso_midia <- renderUI({
+    e <- estado_dl()
+    if (is.null(e) || !e$status %in% c("rodando", "pausado")) return(NULL)
+    rodando <- identical(e$status, "rodando")
+    pausando <- rodando && file.exists(arquivo_download("pausar"))
+    div(class = "progresso-midia mb-2",
+        div(class = "d-flex justify-content-between small mb-1",
+            span(if (pausando) tagList(span(class = "giro-azul"), " Pausando…")
+                 else if (rodando) tagList(span(class = "giro-azul"), " Baixando…") else tagList(icon("pause"), " Pausado")),
+            span(tags$b(e$pos), sprintf(" de %d postagens", e$total))),
+        div(class = "progress mb-1", style = "height: 6px",
+            div(class = "progress-bar", style = sprintf("width: %d%%", round(100 * e$pos / max(1, e$total))))),
+        div(class = "dica", sprintf("%d imagens · %d vídeos · %d áudios%s", e$imagens, e$videos, e$audios,
+                                    if (e$erros > 0) sprintf(" · %d falhas", e$erros) else "")),
+        div(class = "d-flex gap-2 mt-1",
+            if (rodando) actionButton("pausar_midia", "Pausar", icon = icon("pause"), class = "btn-sm btn-outline-secondary")
+            else actionButton("continuar_midia", "Continuar", icon = icon("play"), class = "btn-sm btn-outline-primary"),
+            actionButton("parar_midia", "Parar", icon = icon("stop"), class = "btn-sm btn-outline-danger")))
   })
 
   output$status_midia <- renderUI({
     versao_midia()
     dados <- previa()
     if (is.null(dados) || nrow(dados) == 0) return(NULL)
-    faltam <- nrow(sem_midia(dados))
-    div(class = "dica mb-2", icon(if (faltam) "circle-info" else "circle-check"), " ",
-        if (faltam) sprintf("%d de %d postagens ainda sem mídia baixada.", faltam, nrow(dados))
-        else "Mídia de todas as postagens selecionadas já baixada.")
+    falta <- falta_midia(dados)
+    faltam <- nrow(falta)
+    expira <- if (faltam) expiracao_midia(falta) else as.POSIXct(NA)
+    validade <- if (faltam && any(!is.na(expira))) {
+      vencidas <- !is.na(expira) & expira < Sys.time()
+      validas <- expira[!is.na(expira) & !vencidas]
+      if (all(vencidas))
+        div(class = "dica text-danger", icon("clock"), " Os links desta base expiraram em ", formatar_hora(max(expira, na.rm = TRUE)),
+            ". Colete a base de novo no Apify para baixar a mídia.")
+      else tagList(
+        if (any(vencidas)) div(class = "dica text-danger", icon("clock"), sprintf(
+          " %d postagens com links expirados: colete essa base de novo no Apify.", sum(vencidas))),
+        if (length(validas)) div(class = "dica", icon("clock"), " Links das demais válidos até ", formatar_hora(min(validas)),
+                                 " (cerca de 24 h depois da coleta no Apify)."))
+    }
+    tagList(
+      div(class = "dica mb-1", icon(if (faltam) "circle-info" else "circle-check"), " ",
+          if (faltam) sprintf("%d de %d postagens ainda sem mídia (ou sem o áudio do vídeo).", faltam, nrow(dados))
+          else "Mídia de todas as postagens selecionadas já baixada."),
+      validade)
   })
 
   observeEvent(input$rodar, {

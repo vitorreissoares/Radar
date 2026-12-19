@@ -175,3 +175,14 @@ salvar_candidato <- function(nome, partido = NULL, foto_tmp = NULL, foto_nome = 
   salvar_candidatos_info(info)
   invisible(info)
 }
+
+# Período e seleção escolhidos na aba 1 (para reabrir o projeto do mesmo jeito)
+ARQUIVO_SELECAO <- "config/selecao.json"
+ler_selecao <- function() {
+  if (!file.exists(ARQUIVO_SELECAO)) return(list())
+  tryCatch(read_json(ARQUIVO_SELECAO), error = function(e) list())
+}
+salvar_selecao <- function(s) {
+  dir.create("config", showWarnings = FALSE)
+  write_json(s, ARQUIVO_SELECAO, auto_unbox = TRUE, pretty = TRUE)
+}

@@ -77,15 +77,18 @@ A Liderança é marcada pelas suas subcategorias: uma postagem é de Liderança 
 ## 1 · Categorização
 
 1. **Projeto:** crie um projeto novo para cada pesquisa (veja acima).
-2. **Importar:** adicione uma base por vez, em `.xlsx`, `.json` (ou `.jsonl`) ou `.csv`, como o Apify exporta. Bases grandes, que o Apify só deixa baixar em JSON, entram do mesmo jeito. Escolha o arquivo, confira ou escreva o **nome do candidato**, informe o **partido e número** (opcional) e a **foto** (opcional) e clique em **Adicionar à lista**. Repita para todos os candidatos. Os candidatos importados são os que entram no relatório, com essa foto e esse partido.
+2. **Importar:** adicione uma base por vez, em `.xlsx`, `.json` (ou `.jsonl`) ou `.csv`, como o Apify exporta. Bases grandes, que o Apify só deixa baixar em JSON, entram do mesmo jeito; enquanto o arquivo é lido, aparece "Lendo a base…" (bases grandes podem levar alguns minutos). Sempre que o programa está trabalhando, um aviso "Processando…" aparece no canto superior direito. Escolha o arquivo, confira ou escreva o **nome do candidato**, informe o **partido e número** (opcional) e a **foto** (opcional) e clique em **Adicionar à lista**. Repita para todos os candidatos. Os candidatos importados são os que entram no relatório, com essa foto e esse partido.
    - **Pesquisas e desempenho (opcional):** no mesmo painel, um `.csv` com intenção de voto, seguidores etc. (veja na aba 3). Sem ele, essas seções não aparecem no relatório.
-3. **Selecionar:** escolha o início e o fim da coleta, o critério e a porcentagem: os X% **mais curtidos**, **mais visualizados**, **mais comentados** ou **aleatórios** de cada candidato no período escolhido. Só os vídeos têm visualizações. Na seleção aleatória, o sorteio é sempre o mesmo para a mesma base e o mesmo período. A tabela "Prévia da seleção por candidato" mostra quantas postagens entram.
+3. **Selecionar:** (fica salvo no projeto e volta igual ao reabrir) escolha o início e o fim da coleta, o critério e a porcentagem: os X% **mais curtidos**, **mais visualizados**, **mais comentados** ou **aleatórios** de cada candidato no período escolhido. Só os vídeos têm visualizações. Na seleção aleatória, o sorteio é sempre o mesmo para a mesma base e o mesmo período. A tabela "Prévia da seleção por candidato" mostra quantas postagens entram.
 4. **Analisar:** por padrão, as três fontes. Dá para desmarcar alguma.
    - **Legenda:** o texto da postagem.
    - **Imagens:** todas as imagens do carrossel. Nos vídeos, a capa.
    - **Vídeos:** o áudio é extraído e transcrito, e a transcrição é classificada.
-5. Clique em **Baixar imagens, vídeos e áudios**. O app baixa a mídia das postagens selecionadas para a pasta de cada candidato e extrai o áudio dos vídeos. Não usa IA e não tem custo. Acima do botão aparece quantas postagens ainda estão sem mídia.
-6. Clique em **Categorizar postagens**. Para cada postagem, o app transcreve o áudio do vídeo e pede à IA que marque, **em cada fonte**, as subcategorias presentes. Se ainda faltar mídia, o app avisa antes.
+5. No painel **Baixar e categorizar**, clique em **Baixar imagens, vídeos e áudios**. O app baixa a mídia das postagens selecionadas para a pasta de cada candidato e extrai o áudio dos vídeos. Não usa IA e não tem custo.
+   - **Só o que falta:** o painel mostra quantas postagens ainda estão sem mídia. O que já foi baixado nunca é baixado de novo: depois de importar a base de outro candidato, clicar em baixar traz só a mídia dele.
+   - **Links de 24 horas:** os links de imagem e vídeo que vêm do Apify valem cerca de 24 horas depois da coleta. O painel mostra até quando os links valem e avisa quando já expiraram. Com os links vencidos, o app não tenta baixar e explica que é preciso coletar a base de novo no Apify; se só parte expirou, baixa o resto. Se o Instagram começar a recusar no meio do caminho, o download para e avisa.
+   - **Pausar, Continuar e Parar:** o download roda em segundo plano, com o andamento no painel. Dá para pausar (ele para depois da postagem atual), continuar de onde parou e parar. Enquanto baixa, dá para seguir usando o app, inclusive importar outras bases. Se o programa for fechado no meio, o download fica pausado e continua depois.
+6. No mesmo painel, clique em **Categorizar postagens**. Para cada postagem, o app transcreve o áudio do vídeo e pede à IA que marque, **em cada fonte**, as subcategorias presentes. Se ainda faltar mídia, o app avisa antes.
 
 O registro de cada download fica em `midia/log_downloads.csv`.
 

@@ -563,8 +563,11 @@ baixar_midia_base <- function(dados, progresso = NULL) {
       dir.create(dirname(destino), recursive = TRUE, showWarnings = FALSE)
       tryCatch(file.exists(destino) || extrair_audio(video, destino), error = function(e) FALSE)
     } else FALSE
+    status <- log$status %||% character()
     tibble(shortCode = sc, imagens = length(arquivos_imagens(sc)), video = !is.na(video), audio = isTRUE(audio),
-           erros = sum(str_detect(log$status %||% character(), "^erro")))
+           erros = sum(str_detect(status, "^erro")),
+           # 403/410: link expirado (o Instagram só libera a mídia por ~24 h depois da coleta)
+           negados = sum(str_detect(status, "^erro.*\\b(403|410)\\b")))
   })
   res
 }
@@ -572,6 +575,35 @@ baixar_midia_base <- function(dados, progresso = NULL) {
 # Postagens que ainda não têm nenhuma mídia baixada (imagens ou vídeo)
 sem_midia <- function(dados) {
   dados %>% filter(map_lgl(shortCode, \(s) length(arquivos_imagens(s)) == 0 && is.na(arquivo_video(s))))
+}
+
+# O que ainda falta baixar: postagens sem imagens nem vídeo, vídeos que não vieram
+# e vídeos ainda sem o áudio extraído. O que já foi baixado não é baixado de novo.
+falta_midia <- function(dados) {
+  audio_ok <- pode_extrair_audio()
+  dados %>% filter(map2_lgl(shortCode, formato %||% rep("", n()), \(s, tipo) {
+    sem_imagem <- length(arquivos_imagens(s)) == 0
+    video <- arquivo_video(s)
+    if (identical(tipo, "Video")) is.na(video) || (audio_ok && !file.exists(arquivo_audio(s)))
+    else sem_imagem && is.na(video)
+  }))
+}
+
+# Os links de mídia do Instagram trazem a data em que expiram (parâmetro "oe",
+# em hexadecimal). Devolve, para cada postagem, quando o primeiro link expira
+# (NA quando o link não traz a data).
+expiracao_link <- function(urls) {
+  hex <- str_match(coalesce(urls, ""), "[?&]oe=([0-9A-Fa-f]{6,10})")[, 2]
+  as.POSIXct(suppressWarnings(as.numeric(strtoi(hex, 16L))), origin = "1970-01-01", tz = "UTC")
+}
+
+expiracao_midia <- function(dados) {
+  primeira_imagem <- str_extract(coalesce(dados$urls_imagens %||% NA_character_, ""), "^[^ |]+")
+  cand <- cbind(as.numeric(expiracao_link(dados$displayUrl %||% NA_character_)),
+                as.numeric(expiracao_link(dados$videoUrl %||% NA_character_)),
+                as.numeric(expiracao_link(primeira_imagem)))
+  menor <- suppressWarnings(apply(cand, 1, \(x) if (all(is.na(x))) NA_real_ else min(x, na.rm = TRUE)))
+  as.POSIXct(menor, origin = "1970-01-01", tz = "UTC")
 }
 
 # Extrai o áudio do vídeo (pacote av) e pede a transcrição ao modelo de áudio

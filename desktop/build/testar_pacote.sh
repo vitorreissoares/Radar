@@ -48,3 +48,11 @@ else
   echo "FALHOU: o programa não respondeu."
   exit 1
 fi
+
+# O download da mídia roda num processo R separado (callr): confere que funciona
+# com o R que vai dentro do programa
+TESTE_R='PASTA_APP <- Sys.getenv("RADAR_APP"); suppressMessages(source(file.path(PASTA_APP, "R/carregar.R"), encoding = "UTF-8")); p <- callr::r_bg(function() 40 + 2, arch = executavel_r(), supervise = TRUE); p$wait(120000); stopifnot(identical(p$get_result(), 42)); cat("OK: processo de download em segundo plano\n")'
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) "$RS" --no-save --no-restore -e "$TESTE_R" ;;
+  *) "$RH/bin/exec/R" --no-save --no-restore --no-echo -e "$TESTE_R" ;;
+esac || { echo "FALHOU: o processo de download em segundo plano não iniciou."; exit 1; }
