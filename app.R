@@ -485,7 +485,10 @@ ui <- page_navbar(
             "Modelos de IA", value = "modelos", icon = icon("gear"),
             textInput("modelo", "Legenda e transcrição", MODELO_PADRAO),
             textInput("modelo_imagem", "Imagens (precisa aceitar imagens)", MODELO_PADRAO),
-            textInput("modelo_transcricao", "Transcrição de áudio (precisa aceitar áudio)", MODELO_TRANSCRICAO)
+            textInput("modelo_transcricao", "Transcrição de áudio (precisa aceitar áudio)", MODELO_TRANSCRICAO),
+            uiOutput("status_modelos"),
+            p(class = "dica", "Os nomes são os do OpenRouter (ex.: ", code("google/gemini-2.5-flash"), "). Lista completa em ",
+              tags$a(href = "https://openrouter.ai/models", target = "_blank", "openrouter.ai/models"), ".")
           ),
           accordion_panel(
             "Baixar e categorizar", value = "acoes", icon = icon("play"),
@@ -1322,7 +1325,95 @@ server <- function(input, output, session) {
   })
   observeEvent(input$rodar_mesmo_assim, { removeModal(); categorizar(req(previa())) })
 
+  modelos_em_uso <- function() {
+    m <- c(texto = input$modelo)
+    if ("imagem" %in% input$fontes) m["imagem"] <- input$modelo_imagem
+    if ("transcricao" %in% input$fontes) m["transcricao"] <- input$modelo_transcricao
+    m
+  }
+  nomes_uso <- c(texto = "Legenda e transcrição", imagem = "Imagens", transcricao = "Transcrição de áudio",
+                 comentarios = "Comentários")
+
+  output$status_modelos <- renderUI({
+    m <- modelos_em_uso()
+    probl <- conferir_modelos(m)
+    if (is.null(probl)) return(p(class = "dica", icon("circle-info"), " Não deu para conferir os modelos agora (sem internet?)."))
+    if (nrow(probl) == 0) return(p(class = "dica text-success", icon("circle-check"), " Modelos disponíveis no OpenRouter."))
+    tagList(map(seq_len(nrow(probl)), \(i) p(class = "dica text-danger mb-1", icon("triangle-exclamation"), " ",
+                                              strong(nomes_uso[[probl$uso[i]]]), ": ", code(probl$modelo[i]), " ", probl$problema[i], ".")))
+  }) %>% bindEvent(input$modelo, input$modelo_imagem, input$modelo_transcricao, input$fontes)
+
+  # Antes de categorizar: modelos que não existem ou não aceitam o conteúdo param tudo
+  # no meio (erro 404). Melhor avisar antes, com sugestões.
+  modelos_ok <- function() {
+    probl <- conferir_modelos(modelos_em_uso())
+    if (is.null(probl) || nrow(probl) == 0) return(TRUE)
+    tipo <- c(texto = "text", imagem = "image", transcricao = "audio")
+    sugeridos <- map(set_names(probl$uso), \(u) sugerir_modelos(tipo[[u]]))
+    troca <- map_chr(sugeridos, \(x) x[1] %||% NA_character_)
+    troca_modelos(troca[!is.na(troca)])
+    showModal(modalDialog(
+      title = tagList(icon("triangle-exclamation"), " Modelo de IA indisponível"),
+      p("Antes de categorizar, troque no painel ", strong("Modelos de IA"), " (aba 1):"),
+      tags$ul(map(seq_len(nrow(probl)), \(i) {
+        sug <- sugeridos[[probl$uso[i]]]
+        tags$li(strong(nomes_uso[[probl$uso[i]]]), ": ", code(probl$modelo[i]), " ", probl$problema[i], ".",
+                if (length(sug)) tagList(br(), span(class = "small", "Opções que funcionam: ",
+                                                    HTML(paste0("<code>", sug, "</code>", collapse = ", ")))))
+      })),
+      if (any(!is.na(troca))) p(class = "small text-muted", "O botão abaixo troca cada modelo indisponível pela primeira ",
+                                 "opção da lista (conferida agora no OpenRouter). Depois, clique de novo em Categorizar."),
+      easyClose = TRUE,
+      footer = tagList(modalButton("Fechar"),
+                       if (any(!is.na(troca))) actionButton("usar_sugeridos", "Usar os modelos sugeridos", class = "btn-primary"))))
+    accordion_panel_open("acc_cat", "modelos")
+    FALSE
+  }
+  # Modelo dos comentários: se não estiver disponível no OpenRouter, troca por um que
+  # esteja (o da legenda, se servir; senão o primeiro sugerido) e avisa
+  modelo_comentarios <- function() {
+    atual <- isolate(input$com_modelo) %||% MODELO_PADRAO
+    probl <- conferir_modelos(c(comentarios = atual))
+    if (is.null(probl) || nrow(probl) == 0) return(atual)
+    alternativa <- isolate(input$modelo)
+    p2 <- conferir_modelos(c(comentarios = alternativa))
+    if (is.null(p2) || nrow(p2) > 0) alternativa <- sugerir_modelos("text")[1]
+    if (is.na(alternativa) || is.null(alternativa)) return(atual)
+    updateTextInput(session, "com_modelo", value = alternativa)
+    showNotification(sprintf("O modelo %s %s; os comentários serão classificados com %s.", atual, probl$problema[1], alternativa),
+                     type = "warning", duration = 10)
+    alternativa
+  }
+
+  troca_modelos <- reactiveVal(character())
+  campo_modelo <- c(texto = "modelo", imagem = "modelo_imagem", transcricao = "modelo_transcricao")
+  observeEvent(input$usar_sugeridos, {
+    t <- troca_modelos()
+    for (u in names(t)) updateTextInput(session, campo_modelo[[u]], value = t[[u]])
+    # O modelo dos comentários segue o da legenda, se estiver indisponível
+    if ("texto" %in% names(t)) {
+      pc <- conferir_modelos(c(comentarios = input$com_modelo %||% ""))
+      if (!is.null(pc) && nrow(pc) > 0) updateTextInput(session, "com_modelo", value = t[["texto"]])
+    }
+    removeModal()
+    showNotification(paste0("Modelos trocados: ", paste(sprintf("%s → %s", nomes_uso[names(t)], t), collapse = "; "),
+                            ". Clique em Categorizar de novo."), type = "message", duration = 10)
+  })
+
+  # Os modelos escolhidos ficam salvos (valem para todos os projetos)
+  observe({
+    m <- ler_modelos_salvos()
+    for (campo in names(m)) if (campo %in% c("modelo", "modelo_imagem", "modelo_transcricao", "com_modelo"))
+      updateTextInput(session, campo, value = m[[campo]])
+  }) %>% bindEvent(TRUE, once = TRUE)
+  observe({
+    req(input$modelo, input$modelo_imagem, input$modelo_transcricao)
+    salvar_modelos(list(modelo = input$modelo, modelo_imagem = input$modelo_imagem,
+                        modelo_transcricao = input$modelo_transcricao, com_modelo = input$com_modelo %||% input$modelo))
+  }) %>% bindEvent(input$modelo, input$modelo_imagem, input$modelo_transcricao, input$com_modelo, ignoreInit = TRUE)
+
   categorizar <- function(dados) {
+    if (!modelos_ok()) return()
     completar_candidatos_info(unique(dados$candidato))
 
     resultado <- tryCatch(
@@ -1616,7 +1707,7 @@ server <- function(input, output, session) {
       tryCatch(withProgress(message = "Classificando os comentários com IA", value = 0, {
         for (i in seq_len(nrow(p))) {
           post <- p[i, ] %>% mutate(subcategorias = categorias_txt)
-          classificar_valencia_postagem(post, input$com_modelo %||% MODELO_PADRAO, progresso = \(n) {
+          classificar_valencia_postagem(post, modelo_comentarios(), progresso = \(n) {
             n_class <<- n_class + n
             setProgress(n_class / max(1, total), detail = sprintf("Postagem %d de %d · %s de %s comentários",
                                                                   i, nrow(p), num(n_class), num(total)))
@@ -1744,7 +1835,7 @@ server <- function(input, output, session) {
     post <- r %>% mutate(subcategorias = if (validada) subcategorias else
       paste(rotulo_de(chaves_marcadas(r, "ia_sugestao_")), collapse = " · "), candidato = nome_completo(candidato))
     n <- tryCatch(withProgress(message = "Classificando os comentários desta postagem…", value = 0.3,
-                               classificar_valencia_postagem(post, input$com_modelo %||% MODELO_PADRAO)),
+                               classificar_valencia_postagem(post, modelo_comentarios())),
                   error = notificar_erro("A classificação parou (o que já foi feito está salvo):"))
     versao_com(versao_com() + 1)
     if (!is.null(n)) showNotification(sprintf("%d comentários classificados.", n), type = "message")
@@ -2220,7 +2311,7 @@ server <- function(input, output, session) {
       withProgress(message = "Classificando os comentários", value = 0, {
         for (i in seq_len(nrow(p))) {
           post <- p[i, ] %>% mutate(subcategorias = categorias_txt)
-          classificar_valencia_postagem(post, input$com_modelo, progresso = \(n) {
+          classificar_valencia_postagem(post, modelo_comentarios(), progresso = \(n) {
             feitos <<- feitos + n
             setProgress(feitos / total, detail = sprintf("Postagem %d de %d · %s de %s comentários",
                                                          i, nrow(p), num(feitos), num(total)))

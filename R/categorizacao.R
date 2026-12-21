@@ -381,10 +381,69 @@ chamar_ia <- function(conteudo, modelo, timeout = 300) {
       is_transient = \(resp) resp_status(resp) %in% c(408, 429, 500, 502, 503, 504),
       backoff = \(tentativa) min(60, 5 * 2^(tentativa - 1))
     ) |>
+    # Mostra o motivo que o OpenRouter devolve (ex.: modelo inexistente, sem crédito)
+    req_error(body = \(resp) explicar_erro_openrouter(resp, modelo)) |>
     req_perform()
 
   conteudo <- resp_body_json(resposta)$choices[[1]]$message$content
   if (is.null(conteudo)) "" else trimws(conteudo)
+}
+
+explicar_erro_openrouter <- function(resp, modelo) {
+  msg <- tryCatch(resp_body_json(resp)$error$message, error = function(e) NULL) %||% ""
+  dica <- switch(as.character(resp_status(resp)),
+    "404" = sprintf(paste0("O modelo \"%s\" não está disponível no OpenRouter ou não aceita este tipo de conteúdo ",
+                           "(imagens ou áudio). Troque o modelo no painel \"Modelos de IA\" da aba 1."), modelo),
+    "401" = "A chave do OpenRouter não foi aceita. Confira a chave no painel \"Chave da IA\".",
+    "402" = "Sem crédito no OpenRouter. Acrescente crédito em openrouter.ai/settings/credits.",
+    NULL)
+  c(if (nzchar(msg)) paste("OpenRouter:", msg), dica)
+}
+
+# ---------------------------------------------------------
+# Conferir os modelos antes de categorizar: a lista de modelos do OpenRouter é
+# pública. Confere se cada modelo existe e aceita o que vai receber.
+# ---------------------------------------------------------
+.cache_modelos <- new.env(parent = emptyenv())
+
+modelos_openrouter <- function() {
+  if (!is.null(.cache_modelos$lista) && difftime(Sys.time(), .cache_modelos$quando, units = "mins") < 30) {
+    return(.cache_modelos$lista)
+  }
+  lista <- tryCatch({
+    d <- request("https://openrouter.ai/api/v1/models") |> req_timeout(20) |> req_perform() |> resp_body_json()
+    map_dfr(d$data, \(m) tibble(id = m$id, nome = m$name %||% m$id,
+                                entrada = paste(unlist(m$architecture$input_modalities %||% list("text")), collapse = ",")))
+  }, error = function(e) NULL)
+  if (!is.null(lista)) { .cache_modelos$lista <- lista; .cache_modelos$quando <- Sys.time() }
+  lista
+}
+
+# modelos: vetor nomeado (ex.: c(texto = "...", imagem = "...", transcricao = "..."))
+# Devolve uma tabela com os problemas (vazia se está tudo certo; NULL se não deu para conferir)
+conferir_modelos <- function(modelos) {
+  lista <- modelos_openrouter()
+  if (is.null(lista)) return(NULL)
+  precisa <- c(texto = "text", imagem = "image", transcricao = "audio", comentarios = "text")
+  map_dfr(names(modelos), \(uso) {
+    id <- str_trim(modelos[[uso]] %||% "")
+    m <- lista[lista$id == id, ]
+    problema <- if (!nzchar(id)) "nenhum modelo informado"
+      else if (nrow(m) == 0) "não existe (mais) no OpenRouter"
+      else if (!str_detect(m$entrada[1], precisa[[uso]] %||% "text")) sprintf("não aceita %s",
+               c(text = "texto", image = "imagens", audio = "áudio")[[precisa[[uso]]]])
+      else NA_character_
+    tibble(uso = uso, modelo = id, problema = problema)
+  }) %>% filter(!is.na(problema))
+}
+
+# Sugestões de modelos que aceitam o tipo de conteúdo (os mais conhecidos primeiro)
+sugerir_modelos <- function(tipo = "text", n = 4) {
+  lista <- modelos_openrouter()
+  if (is.null(lista)) return(character())
+  ok <- lista %>% filter(str_detect(entrada, tipo), !str_detect(id, ":free$|preview|beta"))
+  preferidos <- "^(openai/gpt|google/gemini|anthropic/claude|meta-llama/llama|mistralai/mistral)"
+  c(ok$id[str_detect(ok$id, preferidos)], ok$id[!str_detect(ok$id, preferidos)]) %>% head(n)
 }
 
 ler_texto <- function(arquivo) {

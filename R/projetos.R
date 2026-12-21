@@ -186,3 +186,14 @@ salvar_selecao <- function(s) {
   dir.create("config", showWarnings = FALSE)
   write_json(s, ARQUIVO_SELECAO, auto_unbox = TRUE, pretty = TRUE)
 }
+
+# Modelos de IA escolhidos (ficam na pasta do programa e valem para todos os projetos)
+arquivo_modelos <- function() file.path(PASTA_BASE, "config", "modelos.json")
+ler_modelos_salvos <- function() {
+  if (!file.exists(arquivo_modelos())) return(list())
+  tryCatch(read_json(arquivo_modelos()), error = function(e) list())
+}
+salvar_modelos <- function(m) {
+  dir.create(dirname(arquivo_modelos()), showWarnings = FALSE, recursive = TRUE)
+  write_json(m, arquivo_modelos(), auto_unbox = TRUE, pretty = TRUE)
+}
