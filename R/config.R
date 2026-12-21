@@ -84,7 +84,7 @@ ESQUEMA_VERSAO <- 2L
 FONTES <- c(legenda = "Legenda", imagem = "Imagem", transcricao = "Vídeo (transcrição)")
 
 # Modelos (OpenRouter). O de imagem precisa aceitar imagens; o de transcrição, áudio.
-MODELO_TRANSCRICAO <- "google/gemini-2.5-flash"
+MODELO_TRANSCRICAO <- "google/gemini-2.5-flash-lite"
 
 # Máximo de imagens por requisição (carrosséis maiores são divididos em lotes)
 MAX_IMAGENS_POR_REQUISICAO <- 10

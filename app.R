@@ -487,7 +487,7 @@ ui <- page_navbar(
             textInput("modelo_imagem", "Imagens (precisa aceitar imagens)", MODELO_PADRAO),
             textInput("modelo_transcricao", "Transcrição de áudio (precisa aceitar áudio)", MODELO_TRANSCRICAO),
             uiOutput("status_modelos"),
-            p(class = "dica", "Os nomes são os do OpenRouter (ex.: ", code("google/gemini-2.5-flash"), "). Lista completa em ",
+            p(class = "dica", "Os nomes são os do OpenRouter (ex.: ", code("google/gemini-2.5-flash-lite"), "). Lista completa em ",
               tags$a(href = "https://openrouter.ai/models", target = "_blank", "openrouter.ai/models"), ".")
           ),
           accordion_panel(
