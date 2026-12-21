@@ -304,7 +304,11 @@ classificar_valencia_postagem <- function(post, modelo = MODELO_PADRAO, progress
     for (tentativa in 1:3) {
       faltam <- which(is.na(valencias))
       if (length(faltam) == 0) break
-      resposta <- chamar_ia(montar_prompt_valencia(post, lote[faltam, ]), modelo)
+      # Tempo esgotado ou serviço instável: este lote fica para a próxima vez (sem parar
+      # tudo); chave, crédito ou modelo errado param tudo
+      resposta <- tryCatch(chamar_ia(montar_prompt_valencia(post, lote[faltam, ]), modelo),
+                           error = function(e) if (erro_fatal_ia(e)) stop(e) else NA_character_)
+      if (is.na(resposta)) break
       valencias[faltam] <- ler_valencias(resposta, length(faltam))
     }
     ok <- !is.na(valencias)

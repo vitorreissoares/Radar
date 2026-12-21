@@ -1437,7 +1437,19 @@ server <- function(input, output, session) {
              error = notificar_erro("Não foi possível guardar os comentários da planilha:"))
     ultima_rodada(list(id = id, dados = resultado))
     atualizar_listas(id)
-    showNotification("Categorização concluída!", type = "message")
+    falhas <- attr(resultado, "falhas") %||% character()
+    if (length(falhas)) {
+      showModal(modalDialog(
+        title = tagList(icon("triangle-exclamation"), " Categorização concluída, com pendências"),
+        p(sprintf("%d de %d postagens ficaram sem resposta do OpenRouter (tempo esgotado ou serviço instável) e foram puladas. ",
+                  length(falhas), nrow(resultado)),
+          "As demais estão prontas para a validação."),
+        p("Clique de novo em ", strong("Categorizar postagens"), " para tentar só as que faltaram: o que já foi feito não é refeito ",
+          "nem cobrado de novo."),
+        easyClose = TRUE, footer = modalButton("Entendi")))
+    } else {
+      showNotification("Categorização concluída!", type = "message")
+    }
   }
 
   output$resultado <- renderUI({

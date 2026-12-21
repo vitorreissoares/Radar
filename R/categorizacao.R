@@ -376,17 +376,23 @@ chamar_ia <- function(conteudo, modelo, timeout = 300) {
     )) |>
     req_timeout(timeout) |>
     # Erros temporários (limite de uso, servidor fora) são repetidos com espera crescente
-    req_retry(
-      max_tries = 6,
-      is_transient = \(resp) resp_status(resp) %in% c(408, 429, 500, 502, 503, 504),
-      backoff = \(tentativa) min(60, 5 * 2^(tentativa - 1))
-    ) |>
+    repetir_requisicao() |>
     # Mostra o motivo que o OpenRouter devolve (ex.: modelo inexistente, sem crédito)
     req_error(body = \(resp) explicar_erro_openrouter(resp, modelo)) |>
     req_perform()
 
   conteudo <- resp_body_json(resposta)$choices[[1]]$message$content
   if (is.null(conteudo)) "" else trimws(conteudo)
+}
+
+# Erros temporários (limite de uso, servidor fora) e, nas versões do httr2 que
+# permitem, tempo esgotado ou conexão caída são repetidos com espera crescente
+repetir_requisicao <- function(req) {
+  args <- list(req, max_tries = 3,
+               is_transient = \(resp) resp_status(resp) %in% c(408, 429, 500, 502, 503, 504),
+               backoff = \(tentativa) min(60, 5 * 2^(tentativa - 1)))
+  if ("retry_on_failure" %in% names(formals(req_retry))) args$retry_on_failure <- TRUE
+  do.call(req_retry, args)
 }
 
 explicar_erro_openrouter <- function(resp, modelo) {
@@ -476,9 +482,9 @@ ler_rotulos <- function(resposta) {
 }
 
 # Pede a classificação até obter uma resposta válida (até 3 vezes)
-classificar_conteudo <- function(conteudo, modelo) {
+classificar_conteudo <- function(conteudo, modelo, timeout = 300) {
   for (tentativa in 1:3) {
-    rotulos <- ler_rotulos(chamar_ia(conteudo, modelo))
+    rotulos <- ler_rotulos(chamar_ia(conteudo, modelo, timeout = timeout))
     if (!anyNA(rotulos)) return(rotulos)
     Sys.sleep(2)
   }
@@ -515,7 +521,7 @@ classificar_imagens <- function(shortCode, modelo) {
       list(list(type = "text", text = montar_prompt("imagem"))),
       map(lote, \(a) list(type = "image_url", image_url = list(url = imagem_data_uri(a))))
     )
-    classificar_conteudo(partes, modelo)
+    classificar_conteudo(partes, modelo, timeout = 600)
   })
   m <- do.call(rbind, resultados)
   if (anyNA(m)) return(vazio_rotulos())
@@ -752,7 +758,7 @@ transcrever_video <- function(shortCode, modelo = MODELO_TRANSCRICAO) {
       format = "mp3"
     ))
   )
-  texto <- chamar_ia(conteudo, modelo)
+  texto <- chamar_ia(conteudo, modelo, timeout = 600)
   if (texto == "") NA_character_ else texto
 }
 
@@ -820,6 +826,8 @@ classificar_base <- function(dados, modelos = list(texto = MODELO_PADRAO, imagem
                              fontes = names(FONTES), baixar = TRUE, progresso = NULL) {
   cache <- ler_cache()
   total <- nrow(dados)
+  falhas <- character()
+  falhas_seguidas <- 0L
   avisar <- function(i, msg) if (is.function(progresso)) progresso(i, total, msg)
   linhas <- vector("list", total)
 
@@ -834,7 +842,7 @@ classificar_base <- function(dados, modelos = list(texto = MODELO_PADRAO, imagem
 
     if (length(pendentes) == 0) {
       avisar(i, "já classificada (cache)")
-    } else {
+    } else tryCatch({
       if (baixar && any(c("imagem", "transcricao") %in% fontes)) {
         avisar(i, "baixando imagens e vídeo")
         baixar_midia(post)
@@ -857,13 +865,26 @@ classificar_base <- function(dados, modelos = list(texto = MODELO_PADRAO, imagem
         linha[colunas_fonte("transcricao")] <- as.list(classificar_transcricao(linha$transcricao, modelos$texto))
       }
       salvar_no_cache(linha %>% select(shortCode, transcricao, all_of(COLUNAS_IA)))
-    }
+      falhas_seguidas <- 0L
+    }, error = function(e) {
+      # Chave, crédito ou modelo errado valem para todas as postagens: para tudo
+      if (erro_fatal_ia(e)) stop(e)
+      # Tempo esgotado, servidor fora etc.: guarda o que deu certo, pula esta e segue
+      salvar_no_cache(linha %>% select(shortCode, transcricao, all_of(COLUNAS_IA)))
+      falhas <<- c(falhas, sc)
+      falhas_seguidas <<- falhas_seguidas + 1L
+      avisar(i, "o OpenRouter não respondeu; segue para a próxima")
+      if (falhas_seguidas >= 5) {
+        stop("O OpenRouter não respondeu para 5 postagens seguidas (internet ou serviço instável). ",
+             "O que já foi feito está salvo; tente de novo daqui a pouco. Último erro: ", conditionMessage(e), call. = FALSE)
+      }
+    })
     linhas[[i]] <- linha %>% select(shortCode, transcricao, all_of(COLUNAS_IA)) %>%
       mutate(transcricao = as.character(transcricao), across(all_of(COLUNAS_IA), as.integer))
   }
 
   resultado <- bind_rows(linhas)
-  dados %>%
+  saida <- dados %>%
     select(-any_of(c("transcricao", COLUNAS_IA))) %>%
     left_join(resultado, by = "shortCode") %>%
     mutate(
@@ -874,6 +895,15 @@ classificar_base <- function(dados, modelos = list(texto = MODELO_PADRAO, imagem
     sugestao_combinada() %>%
     select(any_of(COLUNAS_SAIDA), any_of(c("videoUrl", "displayUrl", "urls_imagens", "n_imagens", "tem_video")),
            starts_with("ia_"))
+  attr(saida, "falhas") <- falhas   # postagens que ficaram para a próxima vez
+  saida
+}
+
+# Erros que valem para todas as postagens (não adianta seguir): chave recusada,
+# sem crédito, modelo inexistente ou sem chave
+erro_fatal_ia <- function(e) {
+  inherits(e, c("httr2_http_401", "httr2_http_402", "httr2_http_403", "httr2_http_404")) ||
+    grepl("Chave do OpenRouter não encontrada", conditionMessage(e), fixed = TRUE)
 }
 
 # ---------------------------------------------------------
